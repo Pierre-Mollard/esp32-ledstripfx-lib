@@ -1,0 +1,6 @@
+version: "0.1.0"
+description: "Hardware-agnostic WS2812 LED effects library for ESP32."
+url: "https://github.com/Pierre-Mollard/esp32-ledstripfx-lib"
+
+dependencies:
+  espressif/led_strip: "^3.0.3"
