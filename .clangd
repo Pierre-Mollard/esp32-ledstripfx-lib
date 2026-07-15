@@ -1,0 +1,11 @@
+CompileFlags:
+  # Tell clangd to look inside the dummy test app for compile_commands.json
+  CompilationDatabase: test_app/build
+  
+  # Strip ALL gcc-specific machine and optimization flags that cause errors
+  Remove: [-m*, -f*]
+
+Diagnostics:
+  ClangTidy:
+    Add: [bugprone-*, performance-*, readability-*]
+    Remove: [readability-braces-around-statements]
