@@ -1,0 +1,5 @@
+CompileFlags:
+  Remove: 
+    - "-fno-shrink-wrap"
+    - "-mlongcalls"
+    - "-fstrict-volatile-bitfields"

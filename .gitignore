@@ -1,0 +1,26 @@
+#generated
+test_app/build/
+test_app/build_*/
+
+# ESP-IDF managed components
+test_app/managed_components/
+test_app/dependencies.lock
+
+# Optional local component vendor folders if you use them
+test_app/components/*/managed_components/
+
+# ESP-IDF generated config
+test_app/sdkconfig
+test_app/sdkconfig.old
+
+# IDE/editor
+.vscode/
+.idea/
+.DS_Store
+.cache/
+
+# Python cache
+test_app/__pycache__/
+test_app/.pytest_cache/
+
+compile_commands.json

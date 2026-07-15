@@ -329,13 +329,13 @@ void render_spin(led_task_ctx_t *ctx) {
         int dim_factor = 255 - ((dist * 255) / tail_length);
         int pixel_base = (base * dim_factor) / 255;
 
-        if (pixel_base > ctx->num_leds) {
+        if (pixel_base > max_pixel_base) {
           max_pixel_base = pixel_base;
 
           if (ctx->active_fx_params.palette == PALETTE_CUSTOM ||
               ctx->active_fx_params.palette == PALETTE_NONE) {
-            get_discrete_color(ctx, ctx->num_leds, &final_r, &final_g,
-                               &final_b);
+            get_discrete_color(ctx, c, &final_r, &final_g, &final_b);
+
           } else {
             uint8_t palette_index = (i * 255) / ctx->num_leds;
 
@@ -686,6 +686,7 @@ void render_blink(led_task_ctx_t *ctx) {
 }
 
 // generic param 0 is used to change the color step size
+// generic param 0 is used to change the color step size
 void render_breathe(led_task_ctx_t *ctx) {
   esp_err_t err = led_strip_clear(ctx->strip);
   if (err != ESP_OK) {
@@ -693,46 +694,45 @@ void render_breathe(led_task_ctx_t *ctx) {
     return;
   }
 
-  int step_size = ctx->active_fx_params.params[0];
-  if (step_size <= 0) {
-    if (ctx->active_fx_params.palette == 0 &&
-        ctx->active_fx_params.color_count > 1) {
-      // Custom Palette: Step exactly one full color per breath (e.g., 256 / 3 =
-      // 85)
-      step_size = 256 / ctx->active_fx_params.color_count;
-    } else {
-      // Built-in Palettes (Rainbow, Ocean): Shift gradually by default
-      step_size = 30;
-    }
-  }
-
   uint8_t base = process_global_brightness(ctx);
   float angle = ctx->anim_phase * 0.05f;
 
-  // time_in_cycle goes from 0.0 to PI.
   float time_in_cycle = fmodf(angle, M_PI);
   float sin_val = sinf(time_in_cycle);
+  float pulse_val = sin_val * sin_val; // Smooth square pulse
 
-  // Square it to make the breathe look more natural
-  float pulse_val = sin_val * sin_val;
-
-  // How many complete breaths have happened?
   int cycle = (int)(angle / M_PI);
+  uint8_t r = 0, g = 0, b = 0;
 
-  // We want the color to step forward slightly with every breath.
-  // 30 means it takes about 8 breaths to complete a full trip through the
-  // palette.
-  uint8_t palette_index = (cycle * step_size) % 256;
+  if (ctx->active_fx_params.palette == PALETTE_CUSTOM ||
+      ctx->active_fx_params.palette == PALETTE_NONE) {
 
-  // Fetch the color!
-  uint8_t r, g, b;
-  get_palette_color(ctx, palette_index, &r, &g, &b);
+    int active_colors = ctx->active_fx_params.color_count;
+    if (active_colors < 1)
+      active_colors = 1;
+
+    // Snaps exactly to Green (0), then Red (1), then Blue (2)
+    int current_color = cycle % active_colors;
+
+    // Fetch the exact RGB values you set in your API call
+    get_discrete_color(ctx, current_color, &r, &g, &b);
+
+  } else {
+    // Built-in palettes (Rainbow, Ocean, etc.) can still use param[0] for
+    // blending speed
+    int step_size = ctx->active_fx_params.params[0];
+    if (step_size <= 0)
+      step_size = 30; // Default gradual shift
+
+    uint8_t palette_index = (cycle * step_size) % 256;
+    get_palette_color(ctx, palette_index, &r, &g, &b);
+  }
 
   uint8_t current_brightness = (uint8_t)(pulse_val * base);
   rgb_scale(current_brightness, &r, &g, &b);
 
   for (int i = 0; i < ctx->num_leds; i++) {
-    err = led_strip_set_pixel(ctx->strip, i, r, g, b);
+    led_strip_set_pixel(ctx->strip, i, r, g, b);
   }
 }
 
