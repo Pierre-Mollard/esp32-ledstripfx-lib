@@ -53,11 +53,14 @@ static void led_render(led_task_ctx_t *ctx) {
 static void led_tick_animation(led_task_ctx_t *ctx) {
   ctx->frame_no++;
 
-  float speed_factor = ctx->active_fx_params.speed / 255.0f;
-  ctx->anim_phase += speed_factor;
-  if (ctx->anim_phase > 1000000.0f) {
-    ctx->anim_phase -= 1000000.0f;
+  // accumulate in an integer: adding speed/255 to a float stops working once
+  // the phase is large (speed 4 froze after ~6 days of uptime). Same wrap as
+  // before, at phase 1000000
+  ctx->anim_ticks += ctx->active_fx_params.speed;
+  if (ctx->anim_ticks >= 255u * 1000000u) {
+    ctx->anim_ticks -= 255u * 1000000u;
   }
+  ctx->anim_phase = (float)ctx->anim_ticks / 255.0f;
 
   int tick_increment =
       (ctx->active_fx_params.speed * ctx->active_fx_params.speed) / 255;
@@ -155,7 +158,8 @@ static void led_handle_cmd(led_task_ctx_t *ctx, const led_cmd_t *cmd) {
     break;
 
   case LED_EV_SET_PERCENT:
-    int percent_int = 255 * cmd->data.set_percent.percent;
+    // round to nearest (like dual percent), truncating loses one LED
+    int percent_int = (int)((255.0f * cmd->data.set_percent.percent) + 0.5f);
     if (percent_int < 0)
       percent_int = 0;
     if (percent_int > 255)

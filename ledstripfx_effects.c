@@ -138,8 +138,12 @@ void get_palette_color(led_task_ctx_t *ctx, uint8_t index, uint8_t *r,
     current_zone = active_colors - 1;
 
   int next_zone = (current_zone + 1) % active_colors;
-  int dist_in_zone = index % zone_len;
+  // distance from the start of the (possibly clamped) zone, so the last zone
+  // keeps blending up to the end (index 255 used to jump back to its color)
+  int dist_in_zone = index - (current_zone * zone_len);
   int blend = (dist_in_zone * 255) / zone_len;
+  if (blend > 255)
+    blend = 255;
 
   uint8_t r1 = ctx->active_fx_params.colors[current_zone].r;
   uint8_t g1 = ctx->active_fx_params.colors[current_zone].g;
@@ -512,8 +516,14 @@ void render_chase(led_task_ctx_t *ctx) {
       if (ctx->active_fx_params.palette == PALETTE_CUSTOM ||
           ctx->active_fx_params.palette == PALETTE_NONE) {
         // --- CUSTOM PALETTE (Discrete slots) ---
-        int block_index = (i - offset + (ctx->num_leds * spacing)) / spacing;
-        int color_idx = block_index % active_colors;
+        // block number counted from the moving start (step), floored, so a
+        // block keeps its color while it moves (offset-based index changed
+        // every block's color each time it moved `spacing` LEDs)
+        int d = i - step;
+        int block_index =
+            (d >= 0) ? (d / spacing) : -((-d + spacing - 1) / spacing);
+        int color_idx = ((block_index % active_colors) + active_colors) %
+                        active_colors;
         get_discrete_color(ctx, color_idx, &r, &g, &b);
       } else {
         // --- PREDEFINED PALETTE (Spatial Gradient) ---
@@ -585,9 +595,12 @@ void render_wipe(led_task_ctx_t *ctx) {
       }
     } else {
       // --- PREDEFINED PALETTE ---
+      // shift the palette once per color cycle (in clear mode a cycle is a
+      // color wipe + a black wipe, so the black wipe keeps the same colors)
+      int color_phase = current_phase / phase_multiplier;
       uint8_t palette_index = (i * 255) / ctx->num_leds;
-      uint8_t active_pal = (palette_index + (current_phase * 64)) % 256;
-      uint8_t bg_pal = (palette_index + ((current_phase - 1) * 64)) % 256;
+      uint8_t active_pal = (palette_index + (color_phase * 64)) % 256;
+      uint8_t bg_pal = (palette_index + ((color_phase - 1) * 64)) % 256;
 
       if (!wiping_black)
         get_palette_color(ctx, active_pal, &cur_r, &cur_g, &cur_b);
@@ -649,13 +662,18 @@ void render_blink(led_task_ctx_t *ctx) {
 
   // Duty Cycle (Param 0): 0 to 100%
   float duty_cycle = ctx->active_fx_params.params[0] / 100.0f;
-  if (duty_cycle <= 0.0f || duty_cycle >= 1.0f)
-    duty_cycle = 0.5f;
+  if (duty_cycle <= 0.0f)
+    duty_cycle = 0.5f; // 0 = not set
+  if (duty_cycle > 1.0f)
+    duty_cycle = 1.0f; // 100% used to fall back to 50%
   float turn_off_phase = cycle_len * duty_cycle;
 
   // Fade Softness (Param 1): Maps 0-100 to a max of 25% of the cycle
   float max_fade = cycle_len * 0.25f;
   float fade_phase = (ctx->active_fx_params.params[1] / 100.0f) * max_fade;
+  // fade in + fade out must fit in the on time
+  if (fade_phase > turn_off_phase / 2.0f)
+    fade_phase = turn_off_phase / 2.0f;
 
   int current_brightness = 0;
 
@@ -748,7 +766,8 @@ void render_percent_bar(led_task_ctx_t *ctx) {
     return;
   }
 
-  int leds_to_light = (ctx->percent * ctx->num_leds) / 255;
+  // round to nearest: k/N of the strip lights exactly k LEDs
+  int leds_to_light = (ctx->percent * ctx->num_leds + 127) / 255;
   if (leds_to_light <= 0)
     return;
   if (leds_to_light > ctx->num_leds)
@@ -768,9 +787,11 @@ void render_percent_bar(led_task_ctx_t *ctx) {
 
   int pulse_mode = ctx->active_fx_params.params[1];
 
+  // "Back Dimness %": 0 = not set (default 60% dimmer, as before), 100 = off.
+  // It used to be applied as a brightness, the opposite of the timer bar
   int bg_dim_percent = ctx->active_fx_params.params[2];
   if (bg_dim_percent <= 0 && speed != 0)
-    bg_dim_percent = 40;
+    bg_dim_percent = 60;
   if (bg_dim_percent > 100)
     bg_dim_percent = 100;
 
@@ -825,9 +846,11 @@ void render_percent_bar(led_task_ctx_t *ctx) {
         get_discrete_color(ctx, section, &r0, &g0, &b0);
         get_discrete_color(ctx, section + 1, &r1, &g1, &b1);
 
-        r = r0 + (uint8_t)((r1 - r0) * section_ratio);
-        g = g0 + (uint8_t)((g1 - g0) * section_ratio);
-        b = b0 + (uint8_t)((b1 - b0) * section_ratio);
+        // in int: (r1 - r0) can be negative, and a negative float cast to
+        // uint8_t is undefined (the gradient broke when a channel decreased)
+        r = clamp_u8(r0 + (int)(((int)r1 - (int)r0) * section_ratio));
+        g = clamp_u8(g0 + (int)(((int)g1 - (int)g0) * section_ratio));
+        b = clamp_u8(b0 + (int)(((int)b1 - (int)b0) * section_ratio));
       } else {
         // DISCRETE CHUNKS
         int color_idx = (i * active_colors) / ctx->num_leds;
@@ -856,7 +879,7 @@ void render_percent_bar(led_task_ctx_t *ctx) {
       if (dist < 0)
         dist = -dist; // Absolute distance
 
-      float bg_multiplier = (float)bg_dim_percent / 100.0f;
+      float bg_multiplier = (100.0f - (float)bg_dim_percent) / 100.0f;
 
       if (dist <= pulse_width) {
         // Smooth linear fade from 100% (head) down to background dimness (tail
@@ -932,8 +955,9 @@ void render_dual_percent_bar(led_task_ctx_t *ctx) {
     return;
 
   // 1. Arc Limits
-  int leds_minutes = (ctx->percent * ctx->num_leds) / 255;
-  int leds_seconds = (ctx->secondary_percent * ctx->num_leds) / 255;
+  // round to nearest: k/N of the strip lights exactly k LEDs
+  int leds_minutes = (ctx->percent * ctx->num_leds + 127) / 255;
+  int leds_seconds = (ctx->secondary_percent * ctx->num_leds + 127) / 255;
 
   if (leds_minutes > ctx->num_leds)
     leds_minutes = ctx->num_leds;
@@ -941,10 +965,6 @@ void render_dual_percent_bar(led_task_ctx_t *ctx) {
     leds_seconds = ctx->num_leds;
 
   uint8_t base_brightness = process_global_brightness(ctx);
-  uint8_t speed = ctx->active_fx_params.speed;
-  if (speed == 0)
-    speed = 128; // Default 50% speed
-
   // Get Base Colors
   uint8_t min_r, min_g, min_b;
   uint8_t sec_r, sec_g, sec_b;
@@ -952,7 +972,7 @@ void render_dual_percent_bar(led_task_ctx_t *ctx) {
   get_discrete_color(ctx, 1, &sec_r, &sec_g, &sec_b);
 
   // --- PARAMETERS ---
-  uint8_t dim_percent = ctx->active_fx_params.params[0];
+  int dim_percent = ctx->active_fx_params.params[0]; // uint8_t wrapped 256+
   if (dim_percent > 100)
     dim_percent = 100;
   float bg_dim_multiplier =

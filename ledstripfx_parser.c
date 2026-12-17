@@ -248,6 +248,10 @@ esp_err_t ledstripfx_parse_effect_preset(cJSON *item, effect_preset_t *out) {
       cJSON_GetObjectItemCaseSensitive(item, "color_count");
   if (color_count_item && cJSON_IsNumber(color_count_item)) {
     parsed.color_count = clamp_u8_int(color_count_item->valueint);
+    // effects index colors[] up to color_count - 1: never past the array,
+    // even when no "colors" array is sent to clamp it below
+    if (parsed.color_count > EFFECT_MAX_COLORS)
+      parsed.color_count = EFFECT_MAX_COLORS;
   }
 
   cJSON *colors = cJSON_GetObjectItemCaseSensitive(item, "colors");

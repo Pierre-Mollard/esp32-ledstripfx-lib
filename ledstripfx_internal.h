@@ -57,7 +57,8 @@ typedef struct {
   uint8_t percent;
   uint8_t secondary_percent;
   uint16_t bar_phase;
-  float anim_phase;
+  uint32_t anim_ticks; // exact clock: + speed per frame (255 = 1.0 phase)
+  float anim_phase;    // anim_ticks / 255, what the effects read
 
   uint32_t frame_no;
   int64_t effect_started_us;
