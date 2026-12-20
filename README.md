@@ -15,8 +15,8 @@ The API may still change before 1.0.
 ## Requirements
 
 - ESP-IDF 5.0 or later, as its dependencies require (developed on 6.1)
-- `espressif/led_strip` ^3.0.3, fetched by the component manager
-- `espressif/cjson`, to be added to the manifest of your project
+- `espressif/led_strip` ^3.0.3 and `espressif/cjson` ^1.7.19, fetched by the
+  component manager
 
 ## Installation
 
@@ -24,13 +24,6 @@ Add it to your project, for example as a submodule:
 
 ```sh
 git submodule add https://github.com/Pierre-Mollard/esp32-ledstripfx-lib components/ledstripfx
-```
-
-In `main/idf_component.yml`:
-
-```yaml
-dependencies:
-  espressif/cjson: "*"
 ```
 
 In `main/CMakeLists.txt`, with the name of the component's folder:
@@ -79,7 +72,7 @@ it, about 30 µs per LED.
 | Function | Use |
 | --- | --- |
 | `ledstripfx_set_effect(fx)` | Change the effect. During a temporary effect, the new one starts after it |
-| `ledstripfx_set_effect_with_duration(fx, ms)` | Temporary effect, 65535 ms at most |
+| `ledstripfx_set_effect_with_duration(fx, ms)` | Temporary effect, 65535 ms at most. The previous one then goes on where it was |
 | `ledstripfx_set_brightness(b)` | Global brightness, 0.0 to 1.0, on a non-linear curve |
 | `ledstripfx_set_percent(p)` | Value of the `percent` effect, 0.0 to 1.0 |
 | `ledstripfx_set_dual_percent(p1, p2)` | Values of the `timer` effect, 0.0 to 1.0 |

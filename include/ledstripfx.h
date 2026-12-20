@@ -2,7 +2,12 @@
 
 #include "esp_err.h"
 #include "soc/gpio_num.h"
+#include <stdbool.h>
 #include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 #define TASK_LEDSTRIP_STACK_DEPTH 4096
 #define TASK_LEDSTRIP_PRIORITY 3
@@ -32,4 +37,6 @@ bool ledstripfx_set_dual_percent(float percent1, float percent2);
 
 bool ledstripfx_set_brightness(float brightness);
 
-bool ledstripfx_set_color(uint32_t color);
+#ifdef __cplusplus
+}
+#endif

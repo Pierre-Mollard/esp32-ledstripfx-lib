@@ -1,6 +1,13 @@
+#pragma once
+
 #include "cJSON.h"
 #include "esp_err.h"
+#include <stdbool.h>
 #include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 #define EFFECT_MAX_COLORS 3
 #define EFFECT_MAX_PARAMS 4
@@ -57,3 +64,7 @@ esp_err_t ledstripfx_parse_effect_preset(cJSON *item, effect_preset_t *out);
 bool ledstripfx_set_effect(effect_preset_t fx);
 bool ledstripfx_set_effect_with_duration(effect_preset_t fx,
                                          uint16_t duration_ms);
+
+#ifdef __cplusplus
+}
+#endif

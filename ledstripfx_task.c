@@ -68,14 +68,16 @@ static void led_render(led_task_ctx_t *ctx) {
 static void led_tick_animation(led_task_ctx_t *ctx, int64_t now_us) {
   uint64_t elapsed_us = (uint64_t)(now_us - ctx->last_tick_us);
   ctx->last_tick_us = now_us;
-  ctx->effect_ms = (uint32_t)((now_us - ctx->effect_started_us) / 1000);
+
+  ctx->clocks.age_us += elapsed_us;
+  ctx->effect_ms = (uint32_t)(ctx->clocks.age_us / 1000);
 
   // accumulate in an integer: adding to a float stops working once the phase is
   // large (speed 4 froze after ~6 days of uptime)
   const uint32_t speed = ctx->active_fx_params.speed;
-  ctx->anim_clock = (ctx->anim_clock + speed * elapsed_us) %
-                    (255ull * ANIM_STEP_US * ANIM_PHASE_WRAP);
-  ctx->anim_phase = (float)ctx->anim_clock / (255.0f * ANIM_STEP_US);
+  ctx->clocks.anim = (ctx->clocks.anim + speed * elapsed_us) %
+                     (255ull * ANIM_STEP_US * ANIM_PHASE_WRAP);
+  ctx->anim_phase = (float)ctx->clocks.anim / (255.0f * ANIM_STEP_US);
 
   uint32_t bar_speed = (speed * speed) / 255;
   if (bar_speed < 1)
@@ -84,9 +86,9 @@ static void led_tick_animation(led_task_ctx_t *ctx, int64_t now_us) {
   switch (ctx->active_fx) {
   case EFFECT_PERCENT:
   case EFFECT_DUAL_PERCENT:
-    ctx->bar_clock = (ctx->bar_clock + bar_speed * elapsed_us) %
-                     ((uint64_t)ANIM_STEP_US * BAR_PHASE_WRAP);
-    ctx->bar_phase = (uint16_t)(ctx->bar_clock / ANIM_STEP_US);
+    ctx->clocks.bar = (ctx->clocks.bar + bar_speed * elapsed_us) %
+                      ((uint64_t)ANIM_STEP_US * BAR_PHASE_WRAP);
+    ctx->bar_phase = (uint16_t)(ctx->clocks.bar / ANIM_STEP_US);
     ctx->needs_redraw = true;
     break;
 
@@ -107,38 +109,57 @@ static void led_tick_animation(led_task_ctx_t *ctx, int64_t now_us) {
   }
 }
 
+// With `restart`, the animation starts from its beginning. Without, it goes on
+// from where it is, with the new preset
+static void led_apply_effect(led_task_ctx_t *ctx, const led_cmd_t *cmd,
+                             bool restart) {
+  ctx->active_fx = cmd->data.set_effect.effect;
+  ctx->active_fx_params = cmd->data.set_effect.params;
+  ctx->needs_redraw = true;
+
+  if (restart) {
+    ctx->clocks = (led_clocks_t){0};
+    ctx->last_tick_us = esp_timer_get_time(); // the time before doesn't count
+  }
+}
+
 static void led_handle_cmd(led_task_ctx_t *ctx, const led_cmd_t *cmd) {
   switch (cmd->id) {
   case LED_EV_SET_EFFECT:
     if (cmd->data.set_effect.with_limit) {
       // --- NEW TEMPORARY EFFECT ---
 
+      // from the beginning: a short one may not last a full cycle. But the same
+      // one sent again while it runs (knob turned fast) only lasts longer
+      bool restart =
+          !ctx->with_limit || ctx->active_fx != cmd->data.set_effect.effect;
+
       // temporary already running, dont override previous or it is lost
       if (!ctx->with_limit) {
         ctx->previous_fx_params = ctx->active_fx_params;
+        ctx->previous_clocks = ctx->clocks;
       }
 
       ctx->with_limit = true;
-      ctx->duration_ms = cmd->data.set_effect.duration_ms;
-      ctx->active_fx = cmd->data.set_effect.effect;
-      ctx->active_fx_params = cmd->data.set_effect.params;
-      ctx->effect_started_us = esp_timer_get_time();
-      ctx->effect_ms = 0;
-      ctx->needs_redraw = true;
+      ctx->limit_end_us = esp_timer_get_time() +
+                          (int64_t)cmd->data.set_effect.duration_ms * 1000;
+      led_apply_effect(ctx, cmd, restart);
     } else {
       // --- NEW PERMANENT EFFECT ---
 
       if (ctx->with_limit) {
         // temporary already running, setting up for new effect when its done
+        if (ctx->previous_fx_params.type != cmd->data.set_effect.effect) {
+          ctx->previous_clocks = (led_clocks_t){0};
+        }
         ctx->previous_fx_params = cmd->data.set_effect.params;
       } else {
         if (!ledstripfx_effect_preset_equal(&ctx->active_fx_params,
                                             &cmd->data.set_effect.params)) {
-          ctx->active_fx = cmd->data.set_effect.effect;
-          ctx->active_fx_params = cmd->data.set_effect.params;
-          ctx->effect_started_us = esp_timer_get_time();
-          ctx->effect_ms = 0;
-          ctx->needs_redraw = true;
+          // same effect with other settings: no restart, or it would jump at
+          // each step of a speed or color slider
+          led_apply_effect(ctx, cmd,
+                           ctx->active_fx != cmd->data.set_effect.effect);
         }
       }
     }
@@ -165,11 +186,6 @@ static void led_handle_cmd(led_task_ctx_t *ctx, const led_cmd_t *cmd) {
     ctx->needs_redraw = true;
     break;
 
-  case LED_EV_SET_COLOR:
-    ctx->color_rgb = cmd->data.set_color.color_rgb;
-    ctx->needs_redraw = true;
-    break;
-
   case LED_EV_SET_PERCENT:
     // round to nearest (like dual percent), truncating loses one LED
     int percent_int = (int)((255.0f * cmd->data.set_percent.percent) + 0.5f);
@@ -188,7 +204,7 @@ static void led_handle_cmd(led_task_ctx_t *ctx, const led_cmd_t *cmd) {
       percent_int1 = 0;
     if (percent_int1 > 255)
       percent_int1 = 255;
-    ctx->percent = (uint8_t)percent_int1;
+    ctx->dual_percent1 = (uint8_t)percent_int1;
 
     int percent_int2 =
         (int)((255.0f * cmd->data.set_dual_percent.percent2) + 0.5f);
@@ -196,7 +212,7 @@ static void led_handle_cmd(led_task_ctx_t *ctx, const led_cmd_t *cmd) {
       percent_int2 = 0;
     if (percent_int2 > 255)
       percent_int2 = 255;
-    ctx->secondary_percent = (uint8_t)percent_int2;
+    ctx->dual_percent2 = (uint8_t)percent_int2;
 
     ctx->needs_redraw = true;
     break;
@@ -213,8 +229,7 @@ static void led_strip_task(void *arg) {
   assert(ctx != NULL);
   ctx->running = true;
   ctx->needs_redraw = true;
-  ctx->effect_started_us = esp_timer_get_time();
-  ctx->last_tick_us = ctx->effect_started_us;
+  ctx->last_tick_us = esp_timer_get_time();
 
   TickType_t xLastWakeTime = xTaskGetTickCount();
   TickType_t xFrequency = pdMS_TO_TICKS(ctx->frame_period_ms);
@@ -228,19 +243,19 @@ static void led_strip_task(void *arg) {
       led_handle_cmd(ctx, &cmd);
     }
 
-    led_tick_animation(ctx, esp_timer_get_time());
+    int64_t now_us = esp_timer_get_time();
 
-    if (ctx->with_limit) {
-      int64_t time_spent = esp_timer_get_time() - ctx->effect_started_us;
-      if (time_spent > (int64_t)ctx->duration_ms * 1000) {
-        ctx->with_limit = false;
-        cmd.id = LED_EV_SET_EFFECT;
-        cmd.data.set_effect.with_limit = false;
-        cmd.data.set_effect.effect = ctx->previous_fx_params.type;
-        cmd.data.set_effect.params = ctx->previous_fx_params;
-        led_handle_cmd(ctx, &cmd);
-      }
+    if (ctx->with_limit && now_us >= ctx->limit_end_us) {
+      // give the strip back to the previous effect, where it was
+      ctx->with_limit = false;
+      ctx->active_fx = ctx->previous_fx_params.type;
+      ctx->active_fx_params = ctx->previous_fx_params;
+      ctx->clocks = ctx->previous_clocks;
+      ctx->needs_redraw = true;
     }
+
+    // after the effect is chosen: computes the phases its render reads
+    led_tick_animation(ctx, now_us);
 
     if (ctx->needs_redraw) {
       led_render(ctx);
@@ -345,14 +360,6 @@ bool ledstripfx_set_brightness(float brightness) {
   led_cmd_t cmd = {
       .id = LED_EV_SET_BRIGHTNESS,
       .data.set_brightness.brightness = brightness,
-  };
-  return led_send_cmd(&cmd);
-}
-
-bool ledstripfx_set_color(uint32_t color) {
-  led_cmd_t cmd = {
-      .id = LED_EV_SET_COLOR,
-      .data.set_color.color_rgb = color,
   };
   return led_send_cmd(&cmd);
 }

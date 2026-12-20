@@ -1,1 +1,1 @@
-idf_component_register(SRCS "main.c" REQUIRES esp32-ledstripfx-lib cjson driver)
+idf_component_register(SRCS "main.c" REQUIRES esp32-ledstripfx-lib driver)

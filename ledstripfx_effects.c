@@ -890,8 +890,8 @@ void render_off(led_task_ctx_t *ctx) {
 void render_dual_percent_bar(led_task_ctx_t *ctx) {
   // 1. Arc Limits
   // round to nearest: k/N of the strip lights exactly k LEDs
-  int leds_minutes = (ctx->percent * ctx->num_leds + 127) / 255;
-  int leds_seconds = (ctx->secondary_percent * ctx->num_leds + 127) / 255;
+  int leds_minutes = (ctx->dual_percent1 * ctx->num_leds + 127) / 255;
+  int leds_seconds = (ctx->dual_percent2 * ctx->num_leds + 127) / 255;
 
   if (leds_minutes > ctx->num_leds)
     leds_minutes = ctx->num_leds;
