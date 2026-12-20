@@ -205,12 +205,6 @@ static uint8_t process_global_brightness(led_task_ctx_t *ctx) {
 
 // generic param 0 is used to define the exponant/sharpness
 void render_pulse(led_task_ctx_t *ctx) {
-  esp_err_t err = led_strip_clear(ctx->strip);
-  if (err != ESP_OK) {
-    ESP_LOGE(TAG, "led_strip clear error: %d", err);
-    return;
-  }
-
   uint8_t base = process_global_brightness(ctx);
 
   int active_colors = ctx->active_fx_params.color_count;
@@ -279,7 +273,7 @@ void render_pulse(led_task_ctx_t *ctx) {
 
     rgb_scale(current_brightness, &r, &g, &b);
 
-    err = led_strip_set_pixel(ctx->strip, i, r, g, b);
+    esp_err_t err = led_strip_set_pixel(ctx->strip, i, r, g, b);
     if (err != ESP_OK) {
       ESP_LOGE(TAG, "led_strip set pixel error: %d", err);
     }
@@ -288,12 +282,6 @@ void render_pulse(led_task_ctx_t *ctx) {
 
 // generic param 0 is used to define the tail length
 void render_spin(led_task_ctx_t *ctx) {
-  esp_err_t err = led_strip_clear(ctx->strip);
-  if (err != ESP_OK) {
-    ESP_LOGE(TAG, "led_strip clear error: %d", err);
-    return;
-  }
-
   uint8_t base = process_global_brightness(ctx);
 
   int active_colors = ctx->active_fx_params.color_count;
@@ -343,8 +331,8 @@ void render_spin(led_task_ctx_t *ctx) {
           } else {
             uint8_t palette_index = (i * 255) / ctx->num_leds;
 
-            // Spin the palette color mapping slowly over time
-            palette_index = (palette_index + (ctx->frame_no / 2)) % 256;
+            // Spin the palette color mapping slowly over time, 1 step per 32 ms
+            palette_index = (palette_index + (ctx->effect_ms / 32)) % 256;
 
             get_palette_color(ctx, palette_index, &final_r, &final_g, &final_b);
           }
@@ -352,6 +340,7 @@ void render_spin(led_task_ctx_t *ctx) {
       }
     }
 
+    esp_err_t err;
     if (max_pixel_base > 0) {
       rgb_scale(max_pixel_base, &final_r, &final_g, &final_b);
       err = led_strip_set_pixel(ctx->strip, physical_idx, final_r, final_g,
@@ -368,12 +357,6 @@ void render_spin(led_task_ctx_t *ctx) {
 // generic param 0 is used to repeat the gradient
 // generic param 1 is used for blend sharpness
 void render_gradient_spin(led_task_ctx_t *ctx) {
-  esp_err_t err = led_strip_clear(ctx->strip);
-  if (err != ESP_OK) {
-    ESP_LOGE(TAG, "led_strip clear error: %d", err);
-    return;
-  }
-
   uint8_t base = process_global_brightness(ctx);
 
   // Segments (param 0)
@@ -427,7 +410,7 @@ void render_gradient_spin(led_task_ctx_t *ctx) {
     get_palette_color(ctx, palette_index, &r, &g, &b);
 
     rgb_scale(base, &r, &g, &b);
-    err = led_strip_set_pixel(ctx->strip, physical_idx, r, g, b);
+    esp_err_t err = led_strip_set_pixel(ctx->strip, physical_idx, r, g, b);
     if (err != ESP_OK)
       ESP_LOGE(TAG, "led_strip set pixel error: %d", err);
   }
@@ -436,12 +419,6 @@ void render_gradient_spin(led_task_ctx_t *ctx) {
 // generic param 0 is used to dim the saturation
 // generic param 1 is used to expand the spread
 void render_rainbow(led_task_ctx_t *ctx) {
-  esp_err_t err = led_strip_clear(ctx->strip);
-  if (err != ESP_OK) {
-    ESP_LOGE(TAG, "led_strip clear error: %d", err);
-    return;
-  }
-
   uint8_t base = process_global_brightness(ctx);
 
   uint16_t raw_desat = ctx->active_fx_params.params[0];
@@ -466,7 +443,7 @@ void render_rainbow(led_task_ctx_t *ctx) {
     uint8_t r, g, b;
     hsv_to_rgb(hue, saturation, (uint8_t)base, &r, &g, &b);
 
-    err = led_strip_set_pixel(ctx->strip, physical_idx, r, g, b);
+    esp_err_t err = led_strip_set_pixel(ctx->strip, physical_idx, r, g, b);
     if (err != ESP_OK) {
       ESP_LOGE(TAG, "led_strip set pixel error: %d", err);
     }
@@ -476,12 +453,6 @@ void render_rainbow(led_task_ctx_t *ctx) {
 // generic param 0 is used to space the leds
 // generic param 1 is used to count the leds
 void render_chase(led_task_ctx_t *ctx) {
-  esp_err_t err = led_strip_clear(ctx->strip);
-  if (err != ESP_OK) {
-    ESP_LOGE(TAG, "led_strip clear error: %d", err);
-    return;
-  }
-
   uint8_t base = process_global_brightness(ctx);
 
   int active_colors = ctx->active_fx_params.color_count;
@@ -509,6 +480,7 @@ void render_chase(led_task_ctx_t *ctx) {
     if (shifted_i < 0)
       shifted_i += spacing;
 
+    esp_err_t err;
     // If the shifted index falls within our 'width', this LED is ON
     if (shifted_i < width) {
       uint8_t r, g, b;
@@ -550,10 +522,6 @@ void render_chase(led_task_ctx_t *ctx) {
 // generic param 0 is used for the mode
 // generic param 1 is used for Fade Head Length
 void render_wipe(led_task_ctx_t *ctx) {
-  esp_err_t err = led_strip_clear(ctx->strip);
-  if (err != ESP_OK)
-    return;
-
   uint8_t base = process_global_brightness(ctx);
   int active_colors = ctx->active_fx_params.color_count;
   if (active_colors < 1)
@@ -638,18 +606,13 @@ void render_wipe(led_task_ctx_t *ctx) {
     }
 
     rgb_scale(base, &final_r, &final_g, &final_b);
-    err = led_strip_set_pixel(ctx->strip, physical_idx, final_r, final_g,
-                              final_b);
+    led_strip_set_pixel(ctx->strip, physical_idx, final_r, final_g, final_b);
   }
 }
 
 // generic param 0 is used to change the duty cycle
 // generic param 1 is used to soften the transitions
 void render_blink(led_task_ctx_t *ctx) {
-  esp_err_t err = led_strip_clear(ctx->strip);
-  if (err != ESP_OK)
-    return;
-
   uint8_t base = process_global_brightness(ctx);
   uint8_t r = ctx->active_fx_params.colors[0].r;
   uint8_t g = ctx->active_fx_params.colors[0].g;
@@ -706,12 +669,6 @@ void render_blink(led_task_ctx_t *ctx) {
 // generic param 0 is used to change the color step size
 // generic param 0 is used to change the color step size
 void render_breathe(led_task_ctx_t *ctx) {
-  esp_err_t err = led_strip_clear(ctx->strip);
-  if (err != ESP_OK) {
-    ESP_LOGE(TAG, "led_strip clear error: %d", err);
-    return;
-  }
-
   uint8_t base = process_global_brightness(ctx);
   float angle = ctx->anim_phase * 0.05f;
 
@@ -760,16 +717,9 @@ void render_breathe(led_task_ctx_t *ctx) {
 // generic param 3 is used for Custom Palette Blending (0 = Discrete, 1 = Smooth
 // Gradient)
 void render_percent_bar(led_task_ctx_t *ctx) {
-  esp_err_t err = led_strip_clear(ctx->strip);
-  if (err != ESP_OK) {
-    ESP_LOGE(TAG, "led_strip clear error: %d", err);
-    return;
-  }
-
   // round to nearest: k/N of the strip lights exactly k LEDs
+  // 0 is fine: the render loop then writes every LED black
   int leds_to_light = (ctx->percent * ctx->num_leds + 127) / 255;
-  if (leds_to_light <= 0)
-    return;
   if (leds_to_light > ctx->num_leds)
     leds_to_light = ctx->num_leds;
 
@@ -902,12 +852,6 @@ void render_percent_bar(led_task_ctx_t *ctx) {
 }
 
 void render_solid(led_task_ctx_t *ctx) {
-  esp_err_t err = led_strip_clear(ctx->strip);
-  if (err != ESP_OK) {
-    ESP_LOGE(TAG, "led_strip clear error: %d", err);
-    return;
-  }
-
   uint8_t base = process_global_brightness(ctx);
 
   uint8_t r = ctx->active_fx_params.colors[0].r;
@@ -918,7 +862,7 @@ void render_solid(led_task_ctx_t *ctx) {
 
   for (int i = 0; i < ctx->num_leds; i++) {
 
-    err = led_strip_set_pixel(ctx->strip, i, r, g, b);
+    esp_err_t err = led_strip_set_pixel(ctx->strip, i, r, g, b);
     if (err != ESP_OK) {
       ESP_LOGE(TAG, "led_strip set pixel error: %d", err);
     }
@@ -926,19 +870,13 @@ void render_solid(led_task_ctx_t *ctx) {
 }
 
 void render_off(led_task_ctx_t *ctx) {
-  esp_err_t err = led_strip_clear(ctx->strip);
-  if (err != ESP_OK) {
-    ESP_LOGE(TAG, "led_strip clear error: %d", err);
-    return;
-  }
-
   uint8_t r = 0;
   uint8_t g = 0;
   uint8_t b = 0;
 
   for (int i = 0; i < ctx->num_leds; i++) {
 
-    err = led_strip_set_pixel(ctx->strip, i, r, g, b);
+    esp_err_t err = led_strip_set_pixel(ctx->strip, i, r, g, b);
     if (err != ESP_OK) {
       ESP_LOGE(TAG, "led_strip set pixel error: %d", err);
     }
@@ -950,10 +888,6 @@ void render_off(led_task_ctx_t *ctx) {
 // generic param 2: Breathing anim enabled
 // generic param 3: Comet anim enabled
 void render_dual_percent_bar(led_task_ctx_t *ctx) {
-  esp_err_t err = led_strip_clear(ctx->strip);
-  if (err != ESP_OK)
-    return;
-
   // 1. Arc Limits
   // round to nearest: k/N of the strip lights exactly k LEDs
   int leds_minutes = (ctx->percent * ctx->num_leds + 127) / 255;

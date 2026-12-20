@@ -1,7 +1,9 @@
 #pragma once
 
 #include "freertos/idf_additions.h"
+#include "esp_err.h"
 #include "led_strip_types.h"
+#include "ledstripfx.h"
 #include "ledstripfx_types.h"
 #include <stdint.h>
 
@@ -56,19 +58,26 @@ typedef struct {
 
   uint8_t percent;
   uint8_t secondary_percent;
-  uint16_t bar_phase;
-  uint32_t anim_ticks; // exact clock: + speed per frame (255 = 1.0 phase)
-  float anim_phase;    // anim_ticks / 255, what the effects read
 
-  uint32_t frame_no;
+  // Animation clocks, see led_tick_animation(). The effects read the phases
+  int64_t last_tick_us;
+  uint64_t anim_clock; // exact: + speed per us
+  float anim_phase;    // + speed / 255 every 16 ms
+  uint64_t bar_clock;  // exact: + speed^2 / 255 per us
+  uint16_t bar_phase;  // 0 to 9999, + speed^2 / 255 every 16 ms
+
+  uint32_t effect_ms; // time since the effect started
   int64_t effect_started_us;
   bool needs_redraw;
   uint32_t frame_period_ms;
   bool running;
 } led_task_ctx_t;
 
-void led_strip_init_task(led_strip_handle_t strip_handle,
-                         uint8_t initial_brightness, uint16_t num_leds);
+bool led_strip_task_is_started(void);
+
+// The strip stays owned by the caller when it fails
+esp_err_t led_strip_init_task(led_strip_handle_t strip_handle,
+                              const ledstripfx_config_t *config);
 
 void render_rainbow(led_task_ctx_t *ctx);
 void render_percent_bar(led_task_ctx_t *ctx);

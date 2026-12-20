@@ -42,11 +42,17 @@ idf_component_register(SRCS "main.c" REQUIRES ledstripfx)
 ## Usage
 
 ```c
+#include "esp_err.h"
 #include "ledstripfx.h"
 #include "ledstripfx_types.h"
 
 void app_main(void) {
-  ledstripfx_init(GPIO_NUM_13, 125, 24); // data pin, brightness 0-255, LEDs
+  ledstripfx_config_t config = {
+      .data_pin = GPIO_NUM_13,
+      .num_leds = 24,
+      .brightness = 125, // 0 to 255
+  };
+  ESP_ERROR_CHECK(ledstripfx_init(&config));
 
   effect_preset_t fx = {
       .type = EFFECT_SPIN,
@@ -61,7 +67,14 @@ void app_main(void) {
 }
 ```
 
-Call `ledstripfx_init` once, before anything else.
+Call `ledstripfx_init` once, before anything else. If it returns an error,
+nothing is left allocated and it can be called again.
+
+`.frame_period_ms` sets the time between two frames, 16 ms by default. It only
+changes how smooth the effects are, not their speed. It is rounded down to whole
+FreeRTOS ticks, 1 at least: with the default 100 Hz tick, 16 gives 10 ms (100
+fps) and 20 gives 50 fps. A frame also can't be shorter than the time to send
+it, about 30 µs per LED.
 
 | Function | Use |
 | --- | --- |
@@ -74,14 +87,14 @@ Call `ledstripfx_init` once, before anything else.
 | `ledstripfx_emit_effect_preset(root, key, &fx)` | Add a preset to a cJSON object |
 
 The `set` functions do not block. They return `false` when the command queue is
-full.
+full, or without a successful `ledstripfx_init`.
 
 ## Presets
 
 | Field | Meaning |
 | --- | --- |
 | `type` | The effect, see below |
-| `speed` | 0 to 255 |
+| `speed` | 0 to 255, the same on any tick rate and strip length |
 | `intensity` | 0 to 255, multiplied with the global brightness. **0 is black** |
 | `direction` | 0 is forward, anything else reversed |
 | `palette` | `none`, `custom`, `rainbow`, `heat`, `ocean` or `french`. The first two use `colors` |
@@ -137,8 +150,19 @@ idf.py set-target esp32
 idf.py flash monitor
 ```
 
-It expects 24 LEDs on GPIO 13. Keep the repository's folder named
-`esp32-ledstripfx-lib`: the test app looks the component up by that name.
+Or, with [maxicom](https://github.com/Pierre-Mollard/maxicom) already running for the logs:
+
+```sh
+source test_app/setup_env.sh  # bash or zsh
+fastbuild                     # build, flash, reset, logs in maxicom
+```
+
+`flashlog` only flashes, `fullbuild` cleans first. Set `IDF_PATH` if ESP-IDF is
+not in `~/cots/esp-idf`, and `ESPPORT` if the board is not on `/dev/ttyUSB0`.
+
+It shows every effect in a loop and logs the name of the current one. It expects
+24 LEDs on GPIO 13. Keep the repository's folder named `esp32-ledstripfx-lib`:
+the test app looks the component up by that name.
 
 ## License
 

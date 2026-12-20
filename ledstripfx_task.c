@@ -1,3 +1,5 @@
+#include "esp_err.h"
+#include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/idf_additions.h"
 #include "led_strip.h"
@@ -5,11 +7,13 @@
 #include "ledstripfx_internal.h"
 #include <stdint.h>
 
+static const char *TAG = "led-strip-task";
+
 static led_task_ctx_t g_ledstrip_ctx = {0};
 
+// Each render_* must write every pixel: the buffer still holds the previous
+// image. Do not use led_strip_clear() here, it also sends black to the strip
 static void led_render(led_task_ctx_t *ctx) {
-  led_strip_clear(ctx->strip);
-
   switch (ctx->active_fx) {
   case EFFECT_OFF:
     render_off(ctx);
@@ -50,30 +54,39 @@ static void led_render(led_task_ctx_t *ctx) {
   }
 }
 
-static void led_tick_animation(led_task_ctx_t *ctx) {
-  ctx->frame_no++;
+// Presets are tuned for this: `speed` is what the clock gains every 16 ms. It
+// is a unit, not the frame period: changing the frame rate must not touch it
+#define ANIM_STEP_US 16000u
 
-  // accumulate in an integer: adding speed/255 to a float stops working once
-  // the phase is large (speed 4 froze after ~6 days of uptime). Same wrap as
-  // before, at phase 1000000
-  ctx->anim_ticks += ctx->active_fx_params.speed;
-  if (ctx->anim_ticks >= 255u * 1000000u) {
-    ctx->anim_ticks -= 255u * 1000000u;
-  }
-  ctx->anim_phase = (float)ctx->anim_ticks / 255.0f;
+// Phases at which the clocks go back to 0
+#define ANIM_PHASE_WRAP 1000000u
+#define BAR_PHASE_WRAP 10000u
 
-  int tick_increment =
-      (ctx->active_fx_params.speed * ctx->active_fx_params.speed) / 255;
-  if (tick_increment < 1)
-    tick_increment = 1;
+// Advance the clocks by the time really elapsed, not by one step per frame: the
+// frame period depends on the FreeRTOS tick (16 ms is 10 ms at 100 Hz) and on
+// the length of the strip
+static void led_tick_animation(led_task_ctx_t *ctx, int64_t now_us) {
+  uint64_t elapsed_us = (uint64_t)(now_us - ctx->last_tick_us);
+  ctx->last_tick_us = now_us;
+  ctx->effect_ms = (uint32_t)((now_us - ctx->effect_started_us) / 1000);
+
+  // accumulate in an integer: adding to a float stops working once the phase is
+  // large (speed 4 froze after ~6 days of uptime)
+  const uint32_t speed = ctx->active_fx_params.speed;
+  ctx->anim_clock = (ctx->anim_clock + speed * elapsed_us) %
+                    (255ull * ANIM_STEP_US * ANIM_PHASE_WRAP);
+  ctx->anim_phase = (float)ctx->anim_clock / (255.0f * ANIM_STEP_US);
+
+  uint32_t bar_speed = (speed * speed) / 255;
+  if (bar_speed < 1)
+    bar_speed = 1;
 
   switch (ctx->active_fx) {
   case EFFECT_PERCENT:
   case EFFECT_DUAL_PERCENT:
-    ctx->bar_phase += tick_increment;
-    if (ctx->bar_phase > 10000) {
-      ctx->bar_phase -= 10000;
-    }
+    ctx->bar_clock = (ctx->bar_clock + bar_speed * elapsed_us) %
+                     ((uint64_t)ANIM_STEP_US * BAR_PHASE_WRAP);
+    ctx->bar_phase = (uint16_t)(ctx->bar_clock / ANIM_STEP_US);
     ctx->needs_redraw = true;
     break;
 
@@ -110,7 +123,7 @@ static void led_handle_cmd(led_task_ctx_t *ctx, const led_cmd_t *cmd) {
       ctx->active_fx = cmd->data.set_effect.effect;
       ctx->active_fx_params = cmd->data.set_effect.params;
       ctx->effect_started_us = esp_timer_get_time();
-      ctx->frame_no = 0;
+      ctx->effect_ms = 0;
       ctx->needs_redraw = true;
     } else {
       // --- NEW PERMANENT EFFECT ---
@@ -124,7 +137,7 @@ static void led_handle_cmd(led_task_ctx_t *ctx, const led_cmd_t *cmd) {
           ctx->active_fx = cmd->data.set_effect.effect;
           ctx->active_fx_params = cmd->data.set_effect.params;
           ctx->effect_started_us = esp_timer_get_time();
-          ctx->frame_no = 0;
+          ctx->effect_ms = 0;
           ctx->needs_redraw = true;
         }
       }
@@ -201,9 +214,12 @@ static void led_strip_task(void *arg) {
   ctx->running = true;
   ctx->needs_redraw = true;
   ctx->effect_started_us = esp_timer_get_time();
+  ctx->last_tick_us = ctx->effect_started_us;
 
   TickType_t xLastWakeTime = xTaskGetTickCount();
-  const TickType_t xFrequency = pdMS_TO_TICKS(ctx->frame_period_ms);
+  TickType_t xFrequency = pdMS_TO_TICKS(ctx->frame_period_ms);
+  if (xFrequency < 1)
+    xFrequency = 1; // shorter than a tick: vTaskDelayUntil asserts on 0
 
   while (ctx->running) {
     led_cmd_t cmd;
@@ -212,7 +228,7 @@ static void led_strip_task(void *arg) {
       led_handle_cmd(ctx, &cmd);
     }
 
-    led_tick_animation(ctx);
+    led_tick_animation(ctx, esp_timer_get_time());
 
     if (ctx->with_limit) {
       int64_t time_spent = esp_timer_get_time() - ctx->effect_started_us;
@@ -228,7 +244,10 @@ static void led_strip_task(void *arg) {
 
     if (ctx->needs_redraw) {
       led_render(ctx);
-      led_strip_refresh(ctx->strip);
+      esp_err_t err = led_strip_refresh(ctx->strip);
+      if (err != ESP_OK) {
+        ESP_LOGE(TAG, "led_strip refresh error: %d", err);
+      }
       ctx->needs_redraw = false;
     }
 
@@ -240,81 +259,100 @@ static void led_strip_task(void *arg) {
   vTaskDelete(NULL);
 }
 
-void led_strip_init_task(led_strip_handle_t strip_handle,
-                         uint8_t initial_brightness, uint16_t num_leds) {
-  g_ledstrip_ctx.brightness = initial_brightness;
-  g_ledstrip_ctx.num_leds = num_leds;
-  g_ledstrip_ctx.frame_period_ms = LEDSTRIP_REFRESH_RATE_MS;
-  g_ledstrip_ctx.frame_no = 0;
-  g_ledstrip_ctx.color_rgb = 0;
-  g_ledstrip_ctx.needs_redraw = false;
-  g_ledstrip_ctx.percent = 0;
-  g_ledstrip_ctx.running = false;
-  g_ledstrip_ctx.strip = strip_handle;
+bool led_strip_task_is_started(void) { return g_ledstrip_ctx.queue != NULL; }
+
+esp_err_t led_strip_init_task(led_strip_handle_t strip_handle,
+                              const ledstripfx_config_t *config) {
+  // everything not set here starts at 0
+  g_ledstrip_ctx = (led_task_ctx_t){
+      .strip = strip_handle,
+      .num_leds = config->num_leds,
+      .brightness = config->brightness,
+      .frame_period_ms = config->frame_period_ms ? config->frame_period_ms
+                                                 : LEDSTRIP_REFRESH_RATE_MS,
+  };
+
   g_ledstrip_ctx.queue =
       xQueueCreate(TASK_LEDSTRIP_QUEUE_SIZE, sizeof(led_cmd_t));
-  xTaskCreate(led_strip_task, "led_strip_task", TASK_LEDSTRIP_STACK_DEPTH,
-              &g_ledstrip_ctx, TASK_LEDSTRIP_PRIORITY, &g_ledstrip_ctx.task);
+  if (g_ledstrip_ctx.queue == NULL) {
+    return ESP_ERR_NO_MEM;
+  }
+
+  if (xTaskCreate(led_strip_task, "led_strip_task", TASK_LEDSTRIP_STACK_DEPTH,
+                  &g_ledstrip_ctx, TASK_LEDSTRIP_PRIORITY,
+                  &g_ledstrip_ctx.task) != pdPASS) {
+    vQueueDelete(g_ledstrip_ctx.queue);
+    g_ledstrip_ctx.queue = NULL; // not started: init can be tried again
+    return ESP_ERR_NO_MEM;
+  }
+  return ESP_OK;
 }
 
-bool ledstripfx_set_effect(effect_preset_t fx) {
-  QueueHandle_t q = g_ledstrip_ctx.queue;
+// False when the queue is full, or when ledstripfx_init() was not called or
+// failed: FreeRTOS would abort on a NULL queue
+static bool led_send_cmd(const led_cmd_t *cmd) {
+  if (g_ledstrip_ctx.queue == NULL) {
+    return false;
+  }
+  return xQueueSend(g_ledstrip_ctx.queue, cmd, 0) == pdTRUE;
+}
+
+// The only way in for a preset: what the effects rely on is checked here once
+static bool led_send_effect(effect_preset_t fx, bool with_limit,
+                            uint16_t duration_ms) {
+  // the effects index colors[] up to color_count - 1
+  if (fx.color_count > EFFECT_MAX_COLORS) {
+    fx.color_count = EFFECT_MAX_COLORS;
+  }
+
   led_cmd_t cmd = {
       .id = LED_EV_SET_EFFECT,
       .data.set_effect.params = fx,
       .data.set_effect.effect = fx.type,
-      .data.set_effect.with_limit = false,
-      .data.set_effect.duration_ms = 0,
+      .data.set_effect.with_limit = with_limit,
+      .data.set_effect.duration_ms = duration_ms,
   };
-  return xQueueSend(q, &cmd, 0) == pdTRUE;
+  return led_send_cmd(&cmd);
+}
+
+bool ledstripfx_set_effect(effect_preset_t fx) {
+  return led_send_effect(fx, false, 0);
 }
 
 bool ledstripfx_set_effect_with_duration(effect_preset_t fx,
                                          uint16_t duration_ms) {
-  QueueHandle_t q = g_ledstrip_ctx.queue;
-  led_cmd_t cmd = {
-      .id = LED_EV_SET_EFFECT,
-      .data.set_effect.params = fx,
-      .data.set_effect.effect = fx.type,
-      .data.set_effect.with_limit = true,
-      .data.set_effect.duration_ms = duration_ms,
-  };
-  return xQueueSend(q, &cmd, 0) == pdTRUE;
+  return led_send_effect(fx, true, duration_ms);
 }
 
 bool ledstripfx_set_percent(float percent) {
-  QueueHandle_t q = g_ledstrip_ctx.queue;
   led_cmd_t cmd = {
       .id = LED_EV_SET_PERCENT,
       .data.set_percent.percent = percent,
   };
-  return xQueueSend(q, &cmd, 0) == pdTRUE;
+  return led_send_cmd(&cmd);
 }
 
 bool ledstripfx_set_dual_percent(float percent1, float percent2) {
-  QueueHandle_t q = g_ledstrip_ctx.queue;
   led_cmd_t cmd = {
       .id = LED_EV_SET_DUAL_PERCENT,
       .data.set_dual_percent.percent1 = percent1,
       .data.set_dual_percent.percent2 = percent2,
   };
-  return xQueueSend(q, &cmd, 0) == pdTRUE;
+  return led_send_cmd(&cmd);
 }
 
 bool ledstripfx_set_brightness(float brightness) {
-  QueueHandle_t q = g_ledstrip_ctx.queue;
   led_cmd_t cmd = {
       .id = LED_EV_SET_BRIGHTNESS,
       .data.set_brightness.brightness = brightness,
   };
-  return xQueueSend(q, &cmd, 0) == pdTRUE;
+  return led_send_cmd(&cmd);
 }
 
 bool ledstripfx_set_color(uint32_t color) {
-  QueueHandle_t q = g_ledstrip_ctx.queue;
   led_cmd_t cmd = {
       .id = LED_EV_SET_COLOR,
       .data.set_color.color_rgb = color,
   };
-  return xQueueSend(q, &cmd, 0) == pdTRUE;
+  return led_send_cmd(&cmd);
 }

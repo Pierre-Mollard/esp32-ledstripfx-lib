@@ -5,13 +5,21 @@
 #include "ledstripfx_internal.h"
 #include <stdint.h>
 
-static led_strip_handle_t strip;
 static const char *TAG = "led-strip";
 
-void ledstripfx_init(gpio_num_t data_pin, uint8_t init_brightness,
-                     uint16_t num_leds) {
-  led_strip_config_t strip_config = {.strip_gpio_num = data_pin,
-                                     .max_leds = num_leds,
+esp_err_t ledstripfx_init(const ledstripfx_config_t *config) {
+  // num_leds: the effects divide by it
+  if (config == NULL || config->num_leds == 0) {
+    ESP_LOGE(TAG, "invalid config");
+    return ESP_ERR_INVALID_ARG;
+  }
+  if (led_strip_task_is_started()) {
+    ESP_LOGE(TAG, "already initialized");
+    return ESP_ERR_INVALID_STATE;
+  }
+
+  led_strip_config_t strip_config = {.strip_gpio_num = config->data_pin,
+                                     .max_leds = config->num_leds,
                                      .led_model = LED_MODEL_WS2812,
                                      .color_component_format =
                                          LED_STRIP_COLOR_COMPONENT_FMT_GRB,
@@ -25,14 +33,28 @@ void ledstripfx_init(gpio_num_t data_pin, uint8_t init_brightness,
                                            .with_dma = false,
                                        }};
 
+  led_strip_handle_t strip = NULL;
   esp_err_t err = led_strip_new_rmt_device(&strip_config, &rmt_config, &strip);
   if (err != ESP_OK) {
-    ESP_LOGE(TAG, "led_strip new rmt error: %d", err);
-  }
-  err = led_strip_clear(strip);
-  if (err != ESP_OK) {
-    ESP_LOGE(TAG, "led_strip clear error: %d", err);
+    ESP_LOGE(TAG, "led_strip new rmt error: %s", esp_err_to_name(err));
+    return err;
   }
 
-  led_strip_init_task(strip, init_brightness, num_leds);
+  // From here on, an error must also free the strip
+  err = led_strip_clear(strip);
+  if (err != ESP_OK) {
+    ESP_LOGE(TAG, "led_strip clear error: %s", esp_err_to_name(err));
+    goto fail;
+  }
+
+  err = led_strip_init_task(strip, config);
+  if (err != ESP_OK) {
+    ESP_LOGE(TAG, "task start error: %s", esp_err_to_name(err));
+    goto fail;
+  }
+  return ESP_OK;
+
+fail:
+  led_strip_del(strip);
+  return err;
 }
